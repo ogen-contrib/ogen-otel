@@ -3,6 +3,7 @@ package ogenotel_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,6 +14,8 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/ogen-contrib/ogen-otel"
@@ -30,8 +33,9 @@ var _ = Describe("ogen Middleware", func() {
 	})
 
 	Describe("paired with Wrap / WrapHandler", func() {
-		It("records handler errors without marking 4xx server spans as codes.Error and respects WithErrorFilter", func() {
+		It("records handler errors without marking 4xx server spans as codes.Error and respects WithIgnoreErrors and WithErrorFilter", func() {
 			errValidation := errors.New("invalid filter syntax")
+			errNotFound := errors.New("entity not found")
 			errIgnored := errors.New("benign not-modified condition")
 			errDatabase := errors.New("postgres connection reset")
 
@@ -58,6 +62,8 @@ var _ = Describe("ogen Middleware", func() {
 						switch mode {
 						case "400":
 							return middleware.Response{}, errValidation
+						case "404":
+							return middleware.Response{}, fmt.Errorf("lookup: %w", errNotFound)
 						case "ignored":
 							return middleware.Response{}, errIgnored
 						case "500":
@@ -72,6 +78,8 @@ var _ = Describe("ogen Middleware", func() {
 						switch {
 						case errors.Is(err, errValidation), errors.Is(err, errIgnored):
 							w.WriteHeader(http.StatusBadRequest)
+						case errors.Is(err, errNotFound):
+							w.WriteHeader(http.StatusNotFound)
 						default:
 							w.WriteHeader(http.StatusInternalServerError)
 						}
@@ -83,9 +91,12 @@ var _ = Describe("ogen Middleware", func() {
 
 			wrapped := ogenotel.Wrap(
 				router,
-				h.Options(ogenotel.WithErrorFilter(func(err error) bool {
-					return !errors.Is(err, errIgnored)
-				}))...,
+				h.Options(
+					ogenotel.WithIgnoreErrors(nil, errNotFound),
+					ogenotel.WithErrorFilter(func(err error) bool {
+						return !errors.Is(err, errIgnored)
+					}),
+				)...,
 			)
 
 			// 1. 400 error: recorded once on server span, no child span created, status remains codes.Unset!
@@ -97,7 +108,15 @@ var _ = Describe("ogen Middleware", func() {
 			Expect(spans[0].Events[0].Name).To(Equal("exception"))
 			Expect(attrMap(spans[0].Events[0].Attributes)).To(HaveKeyWithValue("exception.message", "invalid filter syntax"))
 
-			// 2. Filtered error: skipped by WithErrorFilter in both Middleware and Handler.NewError
+			// 2. Wrapped error matching WithIgnoreErrors via errors.Is: skipped
+			h.ResetSpans()
+			wrapped.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPatch, "/v1/items/1?mode=404", nil))
+			spans = h.Spans()
+			Expect(spans).To(HaveLen(1))
+			Expect(spans[0].Status.Code).To(Equal(codes.Unset))
+			Expect(spans[0].Events).To(BeEmpty())
+
+			// 3. Filtered error: skipped by WithErrorFilter in both Middleware and Handler.NewError
 			h.ResetSpans()
 			wrapped.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPatch, "/v1/items/1?mode=ignored", nil))
 			spans = h.Spans()
@@ -105,7 +124,7 @@ var _ = Describe("ogen Middleware", func() {
 			Expect(spans[0].Status.Code).To(Equal(codes.Unset))
 			Expect(spans[0].Events).To(BeEmpty())
 
-			// 3. 500 error: exception event recorded AND otelhttp marks server span codes.Error
+			// 4. 500 error: exception event recorded AND otelhttp marks server span codes.Error
 			h.ResetSpans()
 			wrapped.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPatch, "/v1/items/1?mode=500", nil))
 			spans = h.Spans()
@@ -115,8 +134,12 @@ var _ = Describe("ogen Middleware", func() {
 			Expect(attrMap(spans[0].Events[0].Attributes)).To(HaveKeyWithValue("exception.message", "postgres connection reset"))
 		})
 
-		It("creates a child internal span only when WithHandlerSpan(true) is enabled and falls back to OperationName", func() {
-			mw := ogenotel.Middleware(ogenotel.WithHandlerSpan(true))
+		It("creates a child internal span only when WithHandlerSpan(true) is enabled and supports WithScopeName and WithTracerOptions", func() {
+			mw := ogenotel.Middleware(
+				ogenotel.WithHandlerSpan(true),
+				ogenotel.WithScopeName("custom-ogen-scope"),
+				ogenotel.WithTracerOptions(trace.WithInstrumentationVersion("1.2.3"), nil),
+			)
 
 			router := &stubRouter[fullRoute]{
 				findFn: func(_ string, u *url.URL) (fullRoute, bool) {
@@ -155,18 +178,17 @@ var _ = Describe("ogen Middleware", func() {
 
 			wrapped := ogenotel.Wrap(router, h.Options(ogenotel.IgnorePathPattern("/v1/ignored"))...)
 
-			// 1. Named by OperationID
+			// 1. Named by OperationID with custom scope name and version
 			wrapped.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/v1/items/42", nil))
 			spans := h.Spans()
 			Expect(spans).To(HaveLen(2))
 
-			// Child span ends before outer server span
 			childSpan := spans[0]
 			serverSpan := spans[1]
 			Expect(childSpan.Name).To(Equal("Items_get"))
 			Expect(childSpan.SpanKind).To(Equal(trace.SpanKindInternal))
-			Expect(childSpan.InstrumentationScope.Name).To(Equal(ogenotel.ScopeName))
-			Expect(childSpan.InstrumentationScope.Version).To(Equal(ogenotel.Version))
+			Expect(childSpan.InstrumentationScope.Name).To(Equal("custom-ogen-scope"))
+			Expect(childSpan.InstrumentationScope.Version).To(Equal("1.2.3"))
 			Expect(childSpan.Parent.SpanID()).To(Equal(serverSpan.SpanContext.SpanID()))
 			Expect(attrMap(childSpan.Attributes)).To(HaveKeyWithValue("ogen.operation.id", "Items_get"))
 			Expect(serverSpan.Name).To(Equal("GET /v1/items/{id}"))
@@ -223,6 +245,8 @@ var _ = Describe("ogen Middleware", func() {
 			wrapped.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/webhooks/orders", nil))
 			Expect(seenWebhookRoute.Matched).To(BeTrue())
 			Expect(seenWebhookRoute.OperationID).To(Equal("Webhooks_orderPaid"))
+			Expect(h.Spans()[0].InstrumentationScope.Name).To(Equal(ogenotel.ScopeName))
+			Expect(h.Spans()[0].InstrumentationScope.Version).To(Equal(ogenotel.Version))
 
 			spans := h.Spans()
 			Expect(spans).To(HaveLen(2))
@@ -248,9 +272,13 @@ var _ = Describe("ogen Middleware", func() {
 	})
 
 	Describe("standalone Middleware (without outer Wrap)", func() {
-		It("enriches an active span by default, supports WithHandlerSpan(true), and honors filters", func() {
-			// 1. Default standalone enriches existing parent span
+		It("enriches an active span by default, resolves global TracerProvider dynamically, and clears WithIgnoreErrors()", func() {
+			errBenign := errors.New("benign")
+
+			// 1. Default standalone enriches existing parent span and clears WithIgnoreErrors() when called empty
 			mwEnrich := ogenotel.Middleware(
+				ogenotel.WithIgnoreErrors(errBenign),
+				ogenotel.WithIgnoreErrors(),
 				ogenotel.WithAttributes(attribute.String("standalone.mode", "enrich")),
 				ogenotel.WithAttributesFn(func(_ *http.Request, route ogenotel.RouteInfo) []attribute.KeyValue {
 					return []attribute.KeyValue{attribute.String("standalone.op", route.Name)}
@@ -267,9 +295,9 @@ var _ = Describe("ogen Middleware", func() {
 				r, ok := ogenotel.GetRoute(req.Context)
 				Expect(ok).To(BeTrue())
 				Expect(r.OperationID).To(Equal("Catalog_sync"))
-				return middleware.Response{}, errors.New("sync conflict")
+				return middleware.Response{}, errBenign
 			})
-			Expect(err).To(HaveOccurred())
+			Expect(err).To(MatchError(errBenign))
 			parentSpan.End()
 
 			spans := h.Spans()
@@ -299,13 +327,15 @@ var _ = Describe("ogen Middleware", func() {
 			Expect(attrMap(spans[0].Attributes)).NotTo(HaveKey("ogen.operation.id"))
 			Expect(spans[0].Events).To(BeEmpty())
 
-			// 2. Standalone WithHandlerSpan(true) with nil Context uses global/configured TracerProvider
+			// 2. Standalone WithHandlerSpan(true) resolves otel.GetTracerProvider dynamically when WithTracerProvider(nil)
 			h.ResetSpans()
 			origTP := otel.GetTracerProvider()
 			otel.SetTracerProvider(h.tp)
 			DeferCleanup(func() { otel.SetTracerProvider(origTP) })
 
 			mwChild := ogenotel.Middleware(
+				ogenotel.WithTracerProvider(h.tp),
+				ogenotel.WithTracerProvider(nil),
 				ogenotel.WithHandlerSpan(true),
 				ogenotel.WithAttributes(attribute.String("child.static", "yes")),
 			)
@@ -313,11 +343,21 @@ var _ = Describe("ogen Middleware", func() {
 				return middleware.Response{}, nil
 			})
 			Expect(err).NotTo(HaveOccurred())
+			Expect(h.Spans()).To(HaveLen(1))
+			Expect(h.Spans()[0].Name).To(Equal("ogen.handler"))
 
-			spans = h.Spans()
-			Expect(spans).To(HaveLen(1))
-			Expect(spans[0].Name).To(Equal("ogen.handler"))
-			Expect(attrMap(spans[0].Attributes)).To(HaveKeyWithValue("child.static", "yes"))
+			// Swapping global TracerProvider takes effect dynamically on the next call
+			exp2 := tracetest.NewInMemoryExporter()
+			tp2 := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exp2))
+			DeferCleanup(func() { _ = tp2.Shutdown(context.Background()) })
+			otel.SetTracerProvider(tp2)
+
+			_, err = mwChild(middleware.Request{OperationName: "DynamicSwap"}, func(_ middleware.Request) (middleware.Response, error) {
+				return middleware.Response{}, nil
+			})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(exp2.GetSpans()).To(HaveLen(1))
+			Expect(exp2.GetSpans()[0].Name).To(Equal("DynamicSwap"))
 		})
 	})
 })

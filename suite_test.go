@@ -19,7 +19,7 @@ import (
 	"github.com/ogen-contrib/ogen-otel"
 )
 
-func TestOtel(t *testing.T) {
+func TestOgenotel(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "ogenotel Suite")
 }

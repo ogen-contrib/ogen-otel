@@ -6,3 +6,4 @@ comment:
   if: is_pull_request
   deletePrevious: true
 summary:
+  if: true

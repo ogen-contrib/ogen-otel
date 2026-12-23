@@ -2,10 +2,10 @@ package ogenotel
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"slices"
-	"strings"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
@@ -26,9 +26,11 @@ type Option func(*config)
 type config struct {
 	finder func(r *http.Request) RouteInfo
 
-	filters []func(r *http.Request, route RouteInfo) bool
+	filters []Filter
 
 	tracerProvider            trace.TracerProvider
+	scopeName                 string
+	tracerOptions             []trace.TracerOption
 	meterProvider             metric.MeterProvider
 	propagators               propagation.TextMapPropagator
 	publicEndpointFn          func(*http.Request) bool
@@ -38,14 +40,17 @@ type config struct {
 	operationMetricAttributes bool
 	otelHTTPOptions           []otelhttp.Option
 
-	handlerSpan bool
-	errorFilter func(error) bool
-	withPanic   bool
-	withStack   bool
+	handlerSpan  bool
+	ignoreErrors []error
+	errorFilter  func(error) bool
+	withPanic    bool
+	withStack    bool
 }
 
 func newConfig(opts ...Option) *config {
-	cfg := &config{}
+	cfg := &config{
+		scopeName: ScopeName,
+	}
 	cfg.apply(opts...)
 	return cfg
 }
@@ -61,9 +66,11 @@ func (c *config) apply(opts ...Option) {
 func (c *config) clone() *config {
 	cp := *c
 	cp.filters = slices.Clone(c.filters)
+	cp.tracerOptions = slices.Clone(c.tracerOptions)
 	cp.attributes = slices.Clone(c.attributes)
 	cp.attributesFns = slices.Clone(c.attributesFns)
 	cp.otelHTTPOptions = slices.Clone(c.otelHTTPOptions)
+	cp.ignoreErrors = slices.Clone(c.ignoreErrors)
 	return &cp
 }
 
@@ -80,6 +87,11 @@ func (c *config) shouldRecordError(err error) bool {
 	if err == nil {
 		return false
 	}
+	for _, ignored := range c.ignoreErrors {
+		if errors.Is(err, ignored) {
+			return false
+		}
+	}
 	if c.errorFilter != nil {
 		return c.errorFilter(err)
 	}
@@ -95,7 +107,10 @@ func (c *config) resolveTracer(ctx context.Context) trace.Tracer {
 			tp = otel.GetTracerProvider()
 		}
 	}
-	return tp.Tracer(ScopeName, trace.WithInstrumentationVersion(Version))
+	tracerOpts := make([]trace.TracerOption, 0, 1+len(c.tracerOptions))
+	tracerOpts = append(tracerOpts, trace.WithInstrumentationVersion(Version))
+	tracerOpts = append(tracerOpts, c.tracerOptions...)
+	return tp.Tracer(c.scopeName, tracerOpts...)
 }
 
 func (c *config) evalDynamicAttributes(
@@ -152,118 +167,50 @@ func WithFinder[R Route](finder Finder[R]) Option {
 	}
 }
 
-// WithFilter registers a predicate controlling whether a request is
-// instrumented. Returning true instruments the request; returning false skips
-// span and metric recording while still serving the underlying handler.
-// Multiple filters compose via logical AND.
-func WithFilter(fn func(r *http.Request, route RouteInfo) bool) Option {
-	return func(c *config) {
-		if fn != nil {
-			c.filters = append(c.filters, fn)
-		}
-	}
-}
-
-// IgnoreOperationID skips instrumentation for requests matching any of the
-// given OpenAPI operation IDs (or operation names when operationId is unset).
-func IgnoreOperationID(ids ...string) Option {
-	set := makeSet(ids, false)
-	if len(set) == 0 {
-		return nil
-	}
-	return WithFilter(func(_ *http.Request, route RouteInfo) bool {
-		if !route.Matched {
-			return true
-		}
-		if _, ok := set[route.OperationID]; ok {
-			return false
-		}
-		_, ok := set[route.effectiveID()]
-		return !ok
-	})
-}
-
-// IgnoreOperationGroup skips instrumentation for requests matching any of the
-// given x-ogen-operation-group names.
-func IgnoreOperationGroup(groups ...string) Option {
-	set := makeSet(groups, false)
-	if len(set) == 0 {
-		return nil
-	}
-	return WithFilter(func(_ *http.Request, route RouteInfo) bool {
-		if !route.Matched || route.OperationGroup == "" {
-			return true
-		}
-		_, ok := set[route.OperationGroup]
-		return !ok
-	})
-}
-
-// IgnorePathPattern skips instrumentation for requests matching any of the
-// given OpenAPI path patterns (for example, "/healthz").
-func IgnorePathPattern(patterns ...string) Option {
-	set := makeSet(patterns, false)
-	if len(set) == 0 {
-		return nil
-	}
-	return WithFilter(func(r *http.Request, route RouteInfo) bool {
-		if route.Matched && route.PathPattern != "" {
-			_, ok := set[route.PathPattern]
-			return !ok
-		}
-		if !route.Matched && r != nil && r.Pattern != "" {
-			if p := patternPath(r.Pattern); p != "" {
-				_, ok := set[p]
-				return !ok
-			}
-		}
-		return true
-	})
-}
-
-// IgnoreMethod skips instrumentation for requests whose HTTP method matches any
-// of the given methods (case-insensitive).
-func IgnoreMethod(methods ...string) Option {
-	set := makeSet(methods, true)
-	if len(set) == 0 {
-		return nil
-	}
-	return WithFilter(func(r *http.Request, _ RouteInfo) bool {
-		if r == nil {
-			return true
-		}
-		_, ok := set[strings.ToUpper(r.Method)]
-		return !ok
-	})
-}
-
-// WithTracerProvider configures the [trace.TracerProvider] used for creating
-// server and handler spans. When nil or unset, the global provider is used.
+// WithTracerProvider sets the [trace.TracerProvider] used for creating server
+// and handler spans. When nil or unset, [otel.GetTracerProvider] is resolved
+// dynamically on each request.
 func WithTracerProvider(tp trace.TracerProvider) Option {
 	return func(c *config) {
-		if tp != nil {
-			c.tracerProvider = tp
+		c.tracerProvider = tp
+	}
+}
+
+// WithScopeName sets the instrumentation scope name passed to
+// [trace.TracerProvider.Tracer] when [Middleware] creates child handler spans
+// via [WithHandlerSpan] (defaults to [ScopeName]).
+func WithScopeName(name string) Option {
+	return func(c *config) {
+		c.scopeName = name
+	}
+}
+
+// WithTracerOptions appends additional [trace.TracerOption] values passed to
+// [trace.TracerProvider.Tracer] when [Middleware] creates child handler spans
+// via [WithHandlerSpan].
+func WithTracerOptions(opts ...trace.TracerOption) Option {
+	return func(c *config) {
+		for _, opt := range opts {
+			if opt != nil {
+				c.tracerOptions = append(c.tracerOptions, opt)
+			}
 		}
 	}
 }
 
-// WithMeterProvider configures the [metric.MeterProvider] passed to otelhttp.
-// When nil or unset, the global provider is used.
+// WithMeterProvider sets the [metric.MeterProvider] passed to otelhttp. When
+// nil or unset, [otel.GetMeterProvider] is used.
 func WithMeterProvider(mp metric.MeterProvider) Option {
 	return func(c *config) {
-		if mp != nil {
-			c.meterProvider = mp
-		}
+		c.meterProvider = mp
 	}
 }
 
-// WithPropagators configures the [propagation.TextMapPropagator] passed to
-// otelhttp. When nil or unset, the global propagator is used.
+// WithPropagators sets the [propagation.TextMapPropagator] passed to otelhttp.
+// When nil or unset, [otel.GetTextMapPropagator] is used.
 func WithPropagators(p propagation.TextMapPropagator) Option {
 	return func(c *config) {
-		if p != nil {
-			c.propagators = p
-		}
+		c.propagators = p
 	}
 }
 
@@ -338,9 +285,25 @@ func WithHandlerSpan(enabled bool) Option {
 	}
 }
 
+// WithIgnoreErrors replaces the list of errors that are not recorded as span
+// exception events by [Middleware] and [RecordError]. Calling WithIgnoreErrors
+// with no arguments clears the ignored errors list. Errors are matched using
+// [errors.Is].
+func WithIgnoreErrors(errs ...error) Option {
+	return func(c *config) {
+		filtered := make([]error, 0, len(errs))
+		for _, err := range errs {
+			if err != nil {
+				filtered = append(filtered, err)
+			}
+		}
+		c.ignoreErrors = filtered
+	}
+}
+
 // WithErrorFilter sets a predicate controlling which non-nil errors are
 // recorded on spans via [Middleware] and [RecordError]. When nil or unset, all
-// non-nil errors are recorded.
+// non-ignored errors are recorded.
 func WithErrorFilter(fn func(error) bool) Option {
 	return func(c *config) {
 		c.errorFilter = fn
@@ -362,25 +325,4 @@ func WithStack(enabled bool) Option {
 	return func(c *config) {
 		c.withStack = enabled
 	}
-}
-
-func patternPath(pattern string) string {
-	if idx := strings.IndexByte(pattern, '/'); idx >= 0 {
-		return pattern[idx:]
-	}
-	return ""
-}
-
-func makeSet(items []string, upper bool) map[string]struct{} {
-	set := make(map[string]struct{}, len(items))
-	for _, item := range items {
-		if item == "" {
-			continue
-		}
-		if upper {
-			item = strings.ToUpper(item)
-		}
-		set[item] = struct{}{}
-	}
-	return set
 }
