@@ -30,7 +30,7 @@ import "go.opentelemetry.io/otel/attribute"
 const (
 	// ScopeName is the OpenTelemetry instrumentation scope name used when
 	// [Middleware] creates child handler spans via [WithHandlerSpan].
-	ScopeName = "github.com/ogen-contrib/ogen-otel"
+	ScopeName = "github.com/ogen-contrib/ogenotel"
 	// Version is the semantic version of the ogenotel instrumentation package.
 	Version = "0.1.0"
 

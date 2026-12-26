@@ -1,9 +1,9 @@
-# ogen-otel
+# ogenotel
 
-[![CI](https://github.com/ogen-contrib/ogen-otel/actions/workflows/ci.yml/badge.svg)](https://github.com/ogen-contrib/ogen-otel/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/ogen-contrib/ogen-otel?include_prereleases)](https://github.com/ogen-contrib/ogen-otel/releases)
-[![Go Reference](https://pkg.go.dev/badge/github.com/ogen-contrib/ogen-otel.svg)](https://pkg.go.dev/github.com/ogen-contrib/ogen-otel)
-[![License](https://img.shields.io/github/license/ogen-contrib/ogen-otel)](LICENSE)
+[![CI](https://github.com/ogen-contrib/ogenotel/actions/workflows/ci.yml/badge.svg)](https://github.com/ogen-contrib/ogenotel/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/ogen-contrib/ogenotel?include_prereleases)](https://github.com/ogen-contrib/ogenotel/releases)
+[![Go Reference](https://pkg.go.dev/badge/github.com/ogen-contrib/ogenotel.svg)](https://pkg.go.dev/github.com/ogen-contrib/ogenotel)
+[![License](https://img.shields.io/github/license/ogen-contrib/ogenotel)](LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)](https://go.dev)
 [![ogen](https://img.shields.io/badge/ogen-v1-blue)](https://github.com/ogen-go/ogen)
 [![OpenTelemetry](https://img.shields.io/badge/OpenTelemetry-enabled-blueviolet)](https://opentelemetry.io)
@@ -14,14 +14,14 @@
 
 - **Tick-0 route resolution without `http.ServeMux` workarounds:** Calls `FindPath` at most once per request before `otelhttp` starts the server span, setting `r.Pattern = route.PathPattern()` on matched routes and clearing `r.Pattern = ""` on unmatched `404`/`405` routes so catch-all mux prefixes (e.g. `/v1/`) never pollute `http.route`.
 - **Built directly on `otelhttp`:** Delegates W3C context propagation, HTTP semantic conventions, server span status rules (`5xx` -> `Error`, `4xx` -> `Unset`), and HTTP metrics (`http.server.request.duration`, opt-in body sizes) directly to `otelhttp`.
-- **Outer middleware composition via `WithFinder`:** Lets `ogenotel.WrapHandler` sit outermost around [`ogen-slog`](https://github.com/ogen-contrib/ogen-slog) and external panic recovery middlewares so every inner access/handler log and downstream [`pgxotel`](https://github.com/pgx-contrib/pgxotel) database span shares the active request trace.
+- **Outer middleware composition via `WithFinder`:** Lets `ogenotel.WrapHandler` sit outermost around [`ogenslog`](https://github.com/ogen-contrib/ogenslog) and external panic recovery middlewares so every inner access/handler log and downstream [`pgxotel`](https://github.com/pgx-contrib/pgxotel) database span shares the active request trace.
 - **Optional inner ogen `Middleware`:** Records handler errors via `span.RecordError` without marking `4xx` HTTP server spans as failed, backfills webhook operation metadata under `WrapHandler`, and optionally creates a child internal span around handler execution via `WithHandlerSpan(true)`.
 - **Privacy-first panic & error helpers:** `RecordPanic` records `exception.type` unconditionally while gating raw panic messages (`exception.message`) and stack traces (`exception.stacktrace`) behind `WithPanic(true)` and `WithStack(true)`.
 
 ## Installation
 
 ```bash
-go get github.com/ogen-contrib/ogen-otel
+go get github.com/ogen-contrib/ogenotel
 ```
 
 ## Usage
@@ -47,7 +47,7 @@ httpHandler := ogenotel.Wrap(
 
 For non-`FindPath` handlers such as `WebhookServer.Handler(name)`, OpenAPI documentation endpoints, or standalone probes, use `ogenotel.WrapHandler(next, opts...)`.
 
-### Composing with `ogen-slog`, external panic recovery & `pgxotel`
+### Composing with `ogenslog`, external panic recovery & `pgxotel`
 
 Use `ogenotel.WithFinder(server)` on `WrapHandler` so `ogenotel` sits outermost in the HTTP middleware chain while resolving ogen routes once up front:
 

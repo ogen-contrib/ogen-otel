@@ -12,7 +12,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
-	"github.com/ogen-contrib/ogen-otel"
+	"github.com/ogen-contrib/ogenotel"
 )
 
 type exampleRoute struct {

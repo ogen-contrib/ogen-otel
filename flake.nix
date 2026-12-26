@@ -1,5 +1,5 @@
 {
-  description = "ogen-otel — ogen-native OpenTelemetry HTTP and operation middleware";
+  description = "ogenotel — ogen-native OpenTelemetry HTTP and operation middleware";
 
   nixConfig = {
     extra-substituters = [ "https://ralch.cachix.org" ];
@@ -26,7 +26,7 @@
       in
       {
         devShells.default = pkgs.mkShell {
-          name = "ogen-otel";
+          name = "ogenotel";
           packages = [
             devcontainer-env.packages.${system}.default
             pkgs.go_1_27

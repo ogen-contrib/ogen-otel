@@ -1,4 +1,4 @@
-module github.com/ogen-contrib/ogen-otel
+module github.com/ogen-contrib/ogenotel
 
 go 1.27.0
 

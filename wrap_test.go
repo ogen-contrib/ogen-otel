@@ -20,7 +20,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/ogen-contrib/ogen-otel"
+	"github.com/ogen-contrib/ogenotel"
 )
 
 var _ = Describe("Wrap & WrapHandler", func() {

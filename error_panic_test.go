@@ -14,7 +14,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/ogen-contrib/ogen-otel"
+	"github.com/ogen-contrib/ogenotel"
 )
 
 // sliceValidationError is a non-comparable error type (slice) verifying that

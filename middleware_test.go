@@ -18,7 +18,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/ogen-contrib/ogen-otel"
+	"github.com/ogen-contrib/ogenotel"
 )
 
 var _ = Describe("ogen Middleware", func() {

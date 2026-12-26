@@ -10,7 +10,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/ogen-contrib/ogen-otel"
+	"github.com/ogen-contrib/ogenotel"
 )
 
 var _ = Describe("Filters", func() {
